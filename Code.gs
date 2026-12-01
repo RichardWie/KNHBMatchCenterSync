@@ -14,7 +14,7 @@
  * over Config.gs, which wins over the defaults below. See README.md.
  */
 
-var VERSION = '6.4.0';
+var VERSION = '6.5.1';
 
 /* ================================================================== *
  * DEFAULTS  (do not edit here: override them in Script Properties)
@@ -34,20 +34,28 @@ var DEFAULTS = {
   // --- Calendar ------------------------------------------------------
   CALENDAR_NAME:         '',          // blank = "Hockey <club>" (one team) / "Hockey <club> <label>"; tokens {club} {label} {team}
   TIMEZONE:              'Europe/Amsterdam',
-  MATCH_MINUTES:         '80',        // length of the match item
+  MATCH_MINUTES:         '80',        // length of the match item (field)
+  MATCH_MINUTES_INDOOR:  '50',        // length of an indoor (zaal) match item
   UNKNOWN_TIME_ALLDAY:   'true',      // kickoff "n.n.b." -> all-day item
 
   // --- Warm-up -------------------------------------------------------
   WARMUP_MODE:           'separate',  // separate | include | off
   WARMUP_MINUTES:        '45',
 
-  // --- Travel (away games) -------------------------------------------
+  // --- Travel ---------------------------------------------------------
   TRAVEL_MODE:           'separate',  // separate | include | off
+  TRAVEL_WHEN:           'location',  // location (not at a home location) | away | always
+  HOME_LOCATIONS:        '',          // extra home venues, separated by ;  (club address counts automatically)
+  HOME_MAX_MINUTES:      '3',         // a venue within this driving time of the club counts as home
   TRAVEL_ORIGIN:         '',          // blank = club address
   TRAVEL_BUFFER_MINUTES: '0',         // extra margin on top of the driving time
   TRAVEL_ROUND_MINUTES:  '5',         // round travel time up to a multiple of this
   RETURN_TRAVEL:         'false',     // also add a return-trip item
   RETURN_DELAY_MINUTES:  '30',        // return trip starts this long after the match
+
+  // --- Several matches in a row (zaal 3-luik, tournament) -------------
+  CLUSTER_GAP_MINUTES:   '120',       // matches at the same venue on the same day, at most this far apart, form one block; 0 = off
+  CLUSTER_WARMUP:        'first',     // first | each
 
   // --- Titles (see README for the {tokens}) --------------------------
   TITLE_MATCH:           '{prefix}{cancelled}{home} - {away}{score}{tbd}',
@@ -130,7 +138,7 @@ var COLORS = {
 
 var TAG = 'knhbMatchId', TAG_KIND = 'knhbKind', TAG_POULE = 'knhbPoule', TAG_TEAM = 'knhbTeam',
     TAG_SCORED = 'knhbScored', TAG_KICKOFF = 'knhbKickoff', TAG_TIME = 'knhbTimeKnown',
-    TAG_CANCEL = 'knhbCancelled', TAG_REM = 'knhbRem';
+    TAG_CANCEL = 'knhbCancelled', TAG_REM = 'knhbRem', TAG_COLOR = 'knhbColor';
 var KIND = { MATCH: 'match', WARMUP: 'warmup', TRAVEL: 'travel', RETURN: 'return' };
 var SUB_KINDS = [KIND.WARMUP, KIND.TRAVEL, KIND.RETURN];
 
@@ -166,7 +174,7 @@ var REQUIRED_SCOPES = [
 // Used to write Config.gs (exportConfig) with a short explanation per setting.
 var CONFIG_SECTIONS = {
   CLUB_CODE: 'Verplicht', POULE_ID: 'Team en competitie', CALENDAR_NAME: 'Agenda', WARMUP_MODE: 'Warming-up',
-  TRAVEL_MODE: 'Reistijd (uitwedstrijden)', TITLE_MATCH: 'Titels (tokens: zie README)',
+  TRAVEL_MODE: 'Reistijd', CLUSTER_GAP_MINUTES: 'Meerdere wedstrijden achter elkaar (zaal-3luik, toernooi)', TITLE_MATCH: 'Titels (tokens: zie README)',
   COLOR_MATCH: 'Kleuren (leeg = kleur van de agenda; naam of 1-11)', REMINDERS: 'Herinneringen op agenda-items',
   NOTIFY_TYPES: 'Meldingen', TELEGRAM_BOT_TOKEN: 'Telegram', WHATSAPP_RECIPIENTS: 'WhatsApp (via CallMeBot)',
   NTFY_TOPIC: 'ntfy', WEBHOOK_URL: 'Webhook (Discord, Slack, Google Chat, eigen endpoint)',
@@ -179,7 +187,13 @@ var CONFIG_HELP = {
   TEAM_LABEL: 'leeg = korte teamnaam (automatisch)',
   INCLUDE_PLAYED: 'ook gespeelde wedstrijden importeren',
   CALENDAR_NAME: 'leeg = automatisch; mag {club}, {label} en {team} bevatten',
-  MATCH_MINUTES: 'duur van het wedstrijditem',
+  MATCH_MINUTES: 'duur van het wedstrijditem (veld)',
+  MATCH_MINUTES_INDOOR: 'duur van een zaalwedstrijd',
+  TRAVEL_WHEN: 'location (niet op een thuislocatie) | away (alleen uitwedstrijden) | always',
+  HOME_LOCATIONS: 'extra thuislocaties, gescheiden door ; (clubadres telt al mee)',
+  HOME_MAX_MINUTES: 'locatie binnen zoveel minuten rijden van de club telt als thuis; 0 = uit',
+  CLUSTER_GAP_MINUTES: 'max. minuten tussen einde en volgende aanvang; 0 = uit',
+  CLUSTER_WARMUP: 'first (alleen voor de eerste wedstrijd) | each',
   UNKNOWN_TIME_ALLDAY: 'tijd n.n.b. -> hele-dag-item',
   WARMUP_MODE: 'separate | include | off',
   WARMUP_MINUTES: 'zoveel minuten voor aanvang aanwezig',
@@ -287,6 +301,9 @@ function loadConfig_(team) {
   CONFIG.NOTIFY_EMOJI          = bool('NOTIFY_EMOJI');
 
   CONFIG.MATCH_MINUTES         = int('MATCH_MINUTES');
+  CONFIG.MATCH_MINUTES_INDOOR  = int('MATCH_MINUTES_INDOOR');
+  CONFIG.HOME_MAX_MINUTES      = int('HOME_MAX_MINUTES');
+  CONFIG.CLUSTER_GAP_MINUTES   = int('CLUSTER_GAP_MINUTES');
   CONFIG.WARMUP_MINUTES        = int('WARMUP_MINUTES');
   CONFIG.TRAVEL_BUFFER_MINUTES = int('TRAVEL_BUFFER_MINUTES');
   CONFIG.TRAVEL_ROUND_MINUTES  = int('TRAVEL_ROUND_MINUTES');
@@ -296,6 +313,10 @@ function loadConfig_(team) {
   var modeAlias = { apart: 'separate', los: 'separate', samen: 'include', erbij: 'include', uit: 'off', none: 'off', geen: 'off' };
   CONFIG.WARMUP_MODE     = oneOf('WARMUP_MODE', ['separate', 'include', 'off'], modeAlias);
   CONFIG.TRAVEL_MODE     = oneOf('TRAVEL_MODE', ['separate', 'include', 'off'], modeAlias);
+  CONFIG.TRAVEL_WHEN     = oneOf('TRAVEL_WHEN', ['location', 'away', 'always'],
+                                 { locatie: 'location', uit: 'away', uitwedstrijd: 'away', altijd: 'always' });
+  CONFIG.CLUSTER_WARMUP  = oneOf('CLUSTER_WARMUP', ['first', 'each'], { eerste: 'first', elke: 'each', alle: 'each' });
+  CONFIG.HOME_LOCATIONS  = raw('HOME_LOCATIONS').split(/[;|\n]+/).map(function (x) { return x.trim(); }).filter(String);
   CONFIG.REMINDER_TARGET = oneOf('REMINDER_TARGET', ['first', 'match', 'all'],
                                  { eerste: 'first', wedstrijd: 'match', alle: 'all', alles: 'all' });
   CONFIG.EMAIL_DELIVERY  = oneOf('EMAIL_DELIVERY', ['auto', 'inbox', 'send'],
@@ -846,6 +867,7 @@ function effectiveValue_(k) {
   var v = CONFIG[k];
   if (k === 'REMINDERS') return { on: 'true', off: 'false', 'default': 'default' }[v];
   if (k === 'REMINDER_MINUTES') return v.join(',');
+  if (k === 'HOME_LOCATIONS') return v.join('; ');
   if (typeof v === 'boolean' || typeof v === 'number') return String(v);
   if (typeof v === 'string') return v;
   return RAW[k];
@@ -974,9 +996,10 @@ function syncTeam_(t) {
   var undatedKey = 'undated_' + CONFIG.TEAM_ID;
   var undated = readJson_(undatedKey, {});
   var changes = [], plans = [];
+  var clusters = clusterMatches_(byId);
   for (var id in byId) {
     var m = byId[id].match;
-    var plan = buildPlan_(m);
+    var plan = buildPlan_(m, { indoor: byId[id].indoor, cluster: clusters[id] });
     if (!plan) {
       if (!undated[id] && !isCancelled_(m)) {
         undated[id] = matchName_(m);
@@ -1122,13 +1145,16 @@ function collectAll_(r) {
 
 function collectTeamMatches_(byId, resp, pouleId) {
   var poule = resp && resp.data && resp.data.poule;
+  var team = resp && resp.data && resp.data.team;
   var ms = (poule && poule.matches) || [];
+  var pouleIndoor = isIndoorText_([poule && poule.hockey_type, poule && poule.type, team && team.hockey_type], true) ||
+                    isIndoorText_([poule && poule.name, poule && poule.competition && poule.competition.name], false);
   for (var i = 0; i < ms.length; i++) {
     var m = ms[i];
     var hid = String(m.home && m.home.id), aid = String(m.away && m.away.id);
     if (hid !== CONFIG.TEAM_ID && aid !== CONFIG.TEAM_ID) continue;
     if (!CONFIG.INCLUDE_PLAYED && isPlayed_(m)) continue;
-    byId[String(m.id)] = { match: m, poule: String(pouleId) };
+    byId[String(m.id)] = { match: m, poule: String(pouleId), indoor: pouleIndoor || isIndoorMatch_(m) };
   }
 }
 
@@ -1174,7 +1200,8 @@ function dumpTeamMatches() {
       Logger.log([
         'id=' + id, 'poule=' + byId[id].poule, 'date=' + text(m.date),
         'tijd bekend=' + tk, 'status=' + statusText_(m), 'afgelast=' + isCancelled_(m),
-        'gespeeld=' + isPlayed_(m), matchName_(m),
+        'gespeeld=' + isPlayed_(m), 'zaal=' + byId[id].indoor, 'thuislocatie=' + homeLocationText_(m),
+        matchName_(m), locationOf_(m),
       ].join('  |  '));
     }
   });
@@ -1565,7 +1592,112 @@ function fill_(tpl, tokens) {
  * PLAN: what one match should look like in the calendar
  * ================================================================== */
 
-function buildPlan_(m) {
+/* ---- indoor (zaal) ------------------------------------------------ */
+
+function isIndoorText_(values, typeField) {
+  for (var i = 0; i < values.length; i++) {
+    var v = text(values[i]).toLowerCase();
+    if (!v) continue;
+    if (typeField ? /indoor|hall|zaal/.test(v) : /\bzaal/.test(v)) return true;
+  }
+  return false;
+}
+
+function isIndoorMatch_(m) {
+  var loc = m.location || {};
+  return isIndoorText_([m.hockey_type, m.type], true) ||
+         isIndoorText_([loc.field && loc.field.type, loc.facility && loc.facility.type,
+                        m.home && m.home.category_group_name, m.competition && m.competition.name], false);
+}
+
+function matchMinutes_(indoor) {
+  if (indoor && CONFIG.MATCH_MINUTES_INDOOR > 0 && SRC.MATCH_MINUTES !== 'TEAMS') return CONFIG.MATCH_MINUTES_INDOOR;
+  return CONFIG.MATCH_MINUTES;
+}
+
+/* ---- home location ------------------------------------------------- */
+
+function normLoc_(v) {
+  return text(v).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                 .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function clubAddress_() {
+  var c = getClub_(), d = (c && c.data) || {};
+  return { street: normLoc_(d.address), zip: text(d.zipcode).replace(/\s+/g, '').toLowerCase(), full: deriveClubAddress_() };
+}
+
+/**
+ * true = the match is at one of our home venues, false = elsewhere, null = no venue known.
+ * Home: a name/address from HOME_LOCATIONS, the club's own address or postcode, or a venue
+ * within HOME_MAX_MINUTES driving from the club.
+ */
+function isHomeLocation_(m) {
+  var fac = (m.location && m.location.facility) || {};
+  var hay = normLoc_([fac.name, fac.address, fac.zipcode || fac.postal_code, fac.city || fac.place].join(' '));
+  if (!hay) return null;
+  for (var i = 0; i < CONFIG.HOME_LOCATIONS.length; i++) {
+    var h = normLoc_(CONFIG.HOME_LOCATIONS[i]);
+    if (h && (' ' + hay + ' ').indexOf(' ' + h + ' ') >= 0) return true;
+  }
+  var club = clubAddress_();
+  if (club.zip && hay.replace(/\s+/g, '').indexOf(club.zip) >= 0) return true;
+  if (club.street && (' ' + hay + ' ').indexOf(' ' + club.street + ' ') >= 0) return true;
+  var dest = destinationOf_(m);
+  if (CONFIG.HOME_MAX_MINUTES > 0 && club.full && dest) {
+    var mins = cachedTravel_(club.full, dest);
+    if (mins > 0 && mins <= CONFIG.HOME_MAX_MINUTES) return true;
+  }
+  return false;
+}
+
+function homeLocationText_(m) { var h = isHomeLocation_(m); return h === null ? 'onbekend' : (h ? 'ja' : 'nee'); }
+
+/** Should this match get travel at all (before clustering)? */
+function needsTravel_(m, isAway) {
+  if (CONFIG.TRAVEL_WHEN === 'always') return true;
+  if (CONFIG.TRAVEL_WHEN === 'away') return isAway;
+  return isHomeLocation_(m) === false;
+}
+
+/* ---- clusters: several matches of one team in a row at one venue ---- */
+
+function locKey_(m) { return normLoc_(destinationOf_(m) || locationOf_(m)); }
+
+/**
+ * Groups the team's playable matches that are on the same day at the same venue,
+ * with at most CLUSTER_GAP_MINUTES between the end of one and the start of the next.
+ * Returns {matchId: {index, size, members:[{m, start, end}]}}.
+ */
+function clusterMatches_(byId) {
+  var items = [];
+  Object.keys(byId).forEach(function (id) {
+    var m = byId[id].match, pd = parseDate_(m.date);
+    if (!pd || pd.dateOnly || noTime_(pd.date) || isCancelled_(m)) return;
+    var start = pd.date.getTime();
+    items.push({ id: id, m: m, start: start, end: start + matchMinutes_(byId[id].indoor) * MIN,
+                 day: ymd_(pd.date), loc: locKey_(m) });
+  });
+  items.sort(function (a, b) { return a.start - b.start; });
+  var groups = [], cur = null, gap = CONFIG.CLUSTER_GAP_MINUTES * MIN;
+  items.forEach(function (it) {
+    if (cur && CONFIG.CLUSTER_GAP_MINUTES > 0 && it.day === cur.day && it.loc === cur.loc && it.start - cur.lastEnd <= gap) {
+      cur.members.push(it); cur.lastEnd = Math.max(cur.lastEnd, it.end);
+    } else {
+      cur = { members: [it], lastEnd: it.end, day: it.day, loc: it.loc }; groups.push(cur);
+    }
+  });
+  var out = {};
+  groups.forEach(function (g) {
+    g.members.forEach(function (it, i) { out[it.id] = { index: i, size: g.members.length, members: g.members }; });
+  });
+  return out;
+}
+
+/* ---- the plan for one match ----------------------------------------- */
+
+function buildPlan_(m, opts) {
+  opts = opts || {};
   var pd = parseDate_(m.date);
   if (!pd) return null;
 
@@ -1574,10 +1706,18 @@ function buildPlan_(m) {
   var cancelled = isCancelled_(m);
   var scored    = isPlayed_(m) && !cancelled;
   var isAway    = String(m.away && m.away.id) === CONFIG.TEAM_ID;
-  var matchEnd  = new Date(kickoff.getTime() + CONFIG.MATCH_MINUTES * MIN);
+  var minutes   = matchMinutes_(opts.indoor);
+  var matchEnd  = new Date(kickoff.getTime() + minutes * MIN);
   var past      = matchEnd.getTime() < Date.now();
   var planned   = timeKnown && !cancelled;   // a real, playable kickoff
   var upcoming  = planned && !past;          // only these get warm-up / travel items
+
+  // Position in a block of matches at the same venue (3-luik, tournament).
+  var cl = (planned && opts.cluster) || null;
+  var isFirst = !cl || cl.index === 0;
+  var isLast  = !cl || cl.index === cl.size - 1;
+  var firstKick = cl ? new Date(cl.members[0].start) : kickoff;
+  var lastEnd   = cl ? new Date(cl.members[cl.size - 1].end) : matchEnd;
 
   var home = text(m.home && m.home.name) || '?';
   var away = text(m.away && m.away.name) || '?';
@@ -1587,11 +1727,14 @@ function buildPlan_(m) {
   var origin = CONFIG.TRAVEL_ORIGIN;
   var dest = destinationOf_(m);
 
-  var W = (planned && CONFIG.WARMUP_MODE !== 'off') ? Math.max(0, CONFIG.WARMUP_MINUTES) : 0;
-  var T = (planned && isAway && (CONFIG.TRAVEL_MODE !== 'off' || CONFIG.RETURN_TRAVEL)) ? travelMinutes_(origin, dest) : 0;
-  var arrive = new Date(kickoff.getTime() - W * MIN);
+  var travelWanted = planned && !!dest && (CONFIG.TRAVEL_MODE !== 'off' || CONFIG.RETURN_TRAVEL);
+  var elsewhere = travelWanted ? needsTravel_(m, isAway) : false;
+  var T = elsewhere ? travelMinutes_(origin, dest) : 0;
+  var W = (planned && CONFIG.WARMUP_MODE !== 'off' && (isFirst || CONFIG.CLUSTER_WARMUP === 'each'))
+          ? Math.max(0, CONFIG.WARMUP_MINUTES) : 0;
+  var arrive = new Date(kickoff.getTime() - W * MIN);   // only used for the first match of a block
   var depart = new Date(arrive.getTime() - T * MIN);
-  var route  = (isAway && origin && dest) ? mapsLink_(origin, dest) : '';
+  var route  = (T && origin && dest) ? mapsLink_(origin, dest) : '';
   var sc = scoreStr_(m);
 
   var tokens = {
@@ -1607,11 +1750,23 @@ function buildPlan_(m) {
     homeaway: isAway ? 'uit' : 'thuis',
   };
 
+  function memberLines() {
+    return cl.members.map(function (x) { return '  ' + hhmm_(new Date(x.start)) + '  ' + matchName_(x.m); });
+  }
+
   // --- Match item ---
   var lines = ['Aanvang: ' + (timeKnown ? hhmm_(kickoff) : 'n.n.b.')];
-  if (planned && W) lines.push('Aanwezig: ' + hhmm_(arrive) + ' (' + W + ' min voor aanvang)');
-  if (planned && isAway && T) lines.push('Uitwedstrijd: vertrek rond ' + hhmm_(depart) + ', reistijd auto \u00B1' + T + ' min');
-  else lines.push(isAway ? 'Uitwedstrijd' : 'Thuiswedstrijd');
+  if (planned && cl && cl.size > 1) {
+    lines.push('Wedstrijd ' + (cl.index + 1) + ' van ' + cl.size + ' achter elkaar op deze locatie:');
+    lines = lines.concat(memberLines());
+  }
+  if (planned && isFirst && W) lines.push('Aanwezig: ' + hhmm_(arrive) + ' (' + W + ' min voor aanvang)');
+  if (planned && T) {
+    lines.push(isFirst ? 'Reistijd auto \u00B1' + T + ' min, vertrek rond ' + hhmm_(depart)
+                       : 'Reistijd staat bij de eerste wedstrijd (' + hhmm_(firstKick) + ')');
+  }
+  lines.push((isAway ? 'Uitwedstrijd' : 'Thuiswedstrijd') +
+             (elsewhere && !isAway ? ' (op een andere locatie)' : ''));
   if (sc) lines.push('Uitslag: ' + sc);
   var comp = (m.home && m.home.category_group_name) || '';
   if (comp) lines.push('Categorie: ' + comp);
@@ -1634,31 +1789,33 @@ function buildPlan_(m) {
   };
   var blocks = [match], first = match;
 
-  // --- Warm-up ---
+  // --- Warm-up (first match of a block, or each one with CLUSTER_WARMUP = each) ---
   if (upcoming && W > 0) {
+    var wStart = new Date(kickoff.getTime() - W * MIN);
     if (CONFIG.WARMUP_MODE === 'separate') {
       first = {
         kind: KIND.WARMUP,
         title: fill_(CONFIG.TITLE_WARMUP, tokens),
-        start: arrive, end: kickoff,
+        start: wStart, end: kickoff,
         location: where,
-        description: 'Aanwezig ' + hhmm_(arrive) + ', aanvang ' + hhmm_(kickoff) + '\n' + home + ' - ' + away,
+        description: 'Aanwezig ' + hhmm_(wStart) + ', aanvang ' + hhmm_(kickoff) + '\n' + home + ' - ' + away,
         color: CONFIG.COLOR_WARMUP,
       };
       blocks.push(first);
     } else {
-      match.start = arrive;
+      match.start = wStart;
     }
   }
 
-  // --- Travel to the away ground ---
-  if (upcoming && T > 0 && CONFIG.TRAVEL_MODE !== 'off') {
+  // --- Travel: only before the first match of a block, and only when not at a home venue ---
+  if (upcoming && T > 0 && isFirst && CONFIG.TRAVEL_MODE !== 'off') {
     if (CONFIG.TRAVEL_MODE === 'separate') {
       var tl = ['Vertrek rond ' + hhmm_(depart) + (origin ? ' vanaf ' + origin : ''),
                 'Reistijd auto \u00B1' + T + ' min' +
                   (CONFIG.TRAVEL_BUFFER_MINUTES > 0 ? ' (incl. ' + CONFIG.TRAVEL_BUFFER_MINUTES + ' min marge)' : ''),
-                'Aanwezig ' + hhmm_(arrive) + ', aanvang ' + hhmm_(kickoff),
-                home + ' - ' + away];
+                'Aanwezig ' + hhmm_(arrive) + ', aanvang ' + hhmm_(kickoff)];
+      if (cl && cl.size > 1) tl = tl.concat(['Wedstrijden op deze locatie:'], memberLines());
+      else tl.push(home + ' - ' + away);
       if (route) tl.push('Route: ' + route);
       first = {
         kind: KIND.TRAVEL,
@@ -1674,25 +1831,25 @@ function buildPlan_(m) {
     }
   }
 
-  // --- Return trip ---
-  if (upcoming && T > 0 && CONFIG.RETURN_TRAVEL) {
-    var rs = new Date(matchEnd.getTime() + Math.max(0, CONFIG.RETURN_DELAY_MINUTES) * MIN);
+  // --- Return trip: only after the last match of a block ---
+  if (upcoming && T > 0 && isLast && CONFIG.RETURN_TRAVEL) {
+    var rs = new Date(lastEnd.getTime() + Math.max(0, CONFIG.RETURN_DELAY_MINUTES) * MIN);
     blocks.push({
       kind: KIND.RETURN,
       title: fill_(CONFIG.TITLE_RETURN, tokens),
       start: rs, end: new Date(rs.getTime() + T * MIN),
       location: origin,
-      description: 'Terugreis na ' + home + ' - ' + away + ', reistijd auto \u00B1' + T + ' min' +
-                   (origin && dest ? '\nRoute: ' + mapsLink_(dest, origin) : ''),
+      description: 'Terugreis na ' + (cl && cl.size > 1 ? cl.size + ' wedstrijden' : home + ' - ' + away) +
+                   ', reistijd auto \u00B1' + T + ' min' + (origin && dest ? '\nRoute: ' + mapsLink_(dest, origin) : ''),
       color: CONFIG.COLOR_TRAVEL,
     });
   }
 
-  // --- Reminders ---
+  // --- Reminders: with REMINDER_TARGET = first only on the first item of a block ---
   for (var i = 0; i < blocks.length; i++) {
     var b = blocks[i];
     var target = CONFIG.REMINDER_TARGET === 'all' ||
-                 (CONFIG.REMINDER_TARGET === 'first' && b === first) ||
+                 (CONFIG.REMINDER_TARGET === 'first' && b === first && isFirst) ||
                  (CONFIG.REMINDER_TARGET === 'match' && b === match);
     b.reminders = (upcoming && target) ? CONFIG.REMINDERS : 'off';
   }
@@ -1761,8 +1918,11 @@ function syncEvents_(cal, plans, ctx) {
 
   var seen = {};
   plans.forEach(function (p) {
+    // Mark first: if something fails below, the cleanup further down must not delete this match.
     var mkey = p.id + '|' + KIND.MATCH;
     seen[mkey] = true;
+    SUB_KINDS.forEach(function (kind) { seen[p.id + '|' + kind] = true; });
+    try {
     var ev = mine[mkey];
     var when = whenStr_(p);
 
@@ -1792,6 +1952,10 @@ function syncEvents_(cal, plans, ctx) {
       else if (b && se) updateItem_(se, p, b);
       else if (!b && se && se.getStartTime().getTime() > now) se.deleteEvent();
     });
+    } catch (e) {
+      // One problem item must not stop the rest of the team.
+      Logger.log('FOUT bij wedstrijd ' + p.name + ' (' + whenStr_(p) + '): ' + e.message + ' - overgeslagen, volgende run opnieuw.');
+    }
   });
 
   // Our items that are no longer in the Match Center (future only).
@@ -1831,26 +1995,88 @@ function createItem_(cal, p, b) {
   ev.setTag(TAG_POULE, p.poule);
   ev.setTag(TAG_TEAM, CONFIG.TEAM_ID);
   if (b.kind === KIND.MATCH) writeState_(ev, p);
-  var c = colorId_(b.color);
-  if (c) ev.setColor(c);
+  applyColor_(ev, colorId_(b.color));
   applyReminders_(ev, b.reminders);
   return ev;
 }
 
 /** Bring an existing item in line with the plan. Returns what changed. */
 function updateItem_(ev, p, b) {
-  var d = {};
+  var d = {
+    title: ev.getTitle() !== b.title,
+    location: (ev.getLocation() || '') !== (b.location || ''),
+  };
+  var want = colorId_(b.color);
+
+  // Apps Script cannot reset an item to the calendar colour, so an item that still
+  // carries a colour we set earlier (e.g. grey after a cancellation) is recreated.
+  if (colorNeedsReset_(ev, want) && ev.getStartTime().getTime() > Date.now()) {
+    var fresh = recreateItem_(ev, p, b);
+    if (fresh) { d.ev = fresh; d.time = true; return d; }
+  }
+
   if (applyTime_(ev, b)) d.time = true;
-  if (ev.getTitle() !== b.title) { ev.setTitle(b.title); d.title = true; }
-  if ((ev.getLocation() || '') !== (b.location || '')) { ev.setLocation(b.location || ''); d.location = true; }
+  if (d.title) ev.setTitle(b.title);
+  if (d.location) ev.setLocation(b.location || '');
   if ((ev.getDescription() || '') !== (b.description || '')) ev.setDescription(b.description || '');
   if (ev.getTag(TAG_KIND)  !== b.kind)         ev.setTag(TAG_KIND, b.kind);
   if (ev.getTag(TAG_POULE) !== p.poule)        ev.setTag(TAG_POULE, p.poule);
   if (ev.getTag(TAG_TEAM)  !== CONFIG.TEAM_ID) ev.setTag(TAG_TEAM, CONFIG.TEAM_ID);
-  var c = colorId_(b.color);
-  if ((ev.getColor() || '') !== c) ev.setColor(c);
+  applyColor_(ev, want);
   applyReminders_(ev, b.reminders);
   return d;
+}
+
+/* ---- colours ------------------------------------------------------- */
+
+/** The colour this script last put on the item ('' = none). Items from before 6.5.1 have no tag. */
+function ourColor_(ev) {
+  var tag = ev.getTag(TAG_COLOR);
+  if (tag !== null) return tag;
+  var cur = ev.getColor() || '';
+  var mine = ['8', colorId_(CONFIG.COLOR_CANCELLED), colorId_(CONFIG.COLOR_MATCH),
+              colorId_(CONFIG.COLOR_WARMUP), colorId_(CONFIG.COLOR_TRAVEL)];
+  return (cur && mine.indexOf(cur) >= 0) ? cur : '';
+}
+
+/** True if the item should go back to the calendar colour and still has a colour we set. */
+function colorNeedsReset_(ev, want) {
+  var cur = ev.getColor() || '';
+  return !want && !!cur && cur === ourColor_(ev);
+}
+
+/**
+ * Put colour `want` (1-11) on the item. An empty `want` never touches the item here
+ * (see colorNeedsReset_). A colour you chose yourself in Google Calendar is kept,
+ * unless the settings ask for a specific colour (e.g. grey for a cancellation).
+ * Never throws: a colour problem must not stop the sync.
+ */
+function applyColor_(ev, want) {
+  try {
+    var cur = ev.getColor() || '';
+    if (!want) {
+      if (!cur && ev.getTag(TAG_COLOR) !== '') ev.setTag(TAG_COLOR, '');
+      return;
+    }
+    if (cur !== want) ev.setColor(want);
+    if (ev.getTag(TAG_COLOR) !== want) ev.setTag(TAG_COLOR, want);
+  } catch (e) {
+    Logger.log('Kleur "' + want + '" kon niet worden gezet op "' + ev.getTitle() + '": ' + e.message);
+  }
+}
+
+/** Delete and recreate an item (same calendar, current plan). Returns the new item, or null. */
+function recreateItem_(ev, p, b) {
+  try {
+    var cal = CalendarApp.getCalendarById(ev.getOriginalCalendarId());
+    if (!cal) return null;
+    ev.deleteEvent();
+    Logger.log('Terug naar de agendakleur (item opnieuw aangemaakt): ' + b.title);
+    return createItem_(cal, p, b);
+  } catch (e) {
+    Logger.log('Item kon niet opnieuw worden aangemaakt voor de kleur: ' + e.message);
+    return null;
+  }
 }
 
 function updateMatch_(ev, p, changes, quietTitles) {
@@ -1864,8 +2090,7 @@ function updateMatch_(ev, p, changes, quietTitles) {
     if (!resultIn && !cancelFlip) return;                       // history: leave untouched
     if (ev.getTitle() !== b.title) ev.setTitle(b.title);
     if ((ev.getDescription() || '') !== b.description) ev.setDescription(b.description);
-    var c = colorId_(b.color);
-    if ((ev.getColor() || '') !== c) ev.setColor(c);
+    applyColor_(ev, colorId_(b.color));      // history: never recreated, so a grey past item stays grey
     writeState_(ev, p);
     if (resultIn) changes.push(change_('result', 'UITSLAG  ' + when + '  ' + b.title, true));
     if (cancelFlip) changes.push(change_(p.cancelled ? 'cancelled' : 'restored',
@@ -1874,6 +2099,7 @@ function updateMatch_(ev, p, changes, quietTitles) {
   }
 
   var d = updateItem_(ev, p, b);
+  if (d.ev) ev = d.ev;
   writeState_(ev, p);
 
   var msgs = [];
